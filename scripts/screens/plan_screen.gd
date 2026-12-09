@@ -4,6 +4,7 @@ extends ScreenBase
 ## 누구와 연습했느냐에 따라 AI 실력이 달라진다는 것을 점수로 겪게 한다.
 ## 같은 계획이면 언제나 같은 점수가 나온다(SelfPlay.contest_seed). 점수를 올리려면 계획을 바꿔야 한다.
 ## 단추를 한 번 누르면 5판, 누르고 있으면 점점 빨리 바뀐다.
+## 카드의 막대(전체 1000판 가운데 이 친구 몫)를 누르거나 끌어도 바뀐다. 남은 판보다 더 끌리지는 않는다.
 
 signal start(counts: Array)
 signal home
@@ -30,6 +31,8 @@ var _held := -1
 var _held_dir := 0
 var _held_t := 0.0
 var _held_next := 0.0
+## 막대를 끌고 있는 친구 번호. 없으면 -1
+var _drag := -1
 
 
 func build() -> void:
@@ -40,6 +43,9 @@ func build() -> void:
 	add_child(_line)
 	for i in SelfPlay.CONTEST_FRIENDS.size():
 		var d := Drawn.new(_paint_card.bind(i))
+		# 막대를 누르고 끌 수 있게 카드가 입력을 받는다 (단추는 카드 위에 있어 따로 받는다)
+		d.mouse_filter = Control.MOUSE_FILTER_STOP
+		d.gui_input.connect(_card_input.bind(i))
 		add_child(d)
 		_cards.append(d)
 		var m := Kit.button("빼기", "danger")
@@ -99,6 +105,64 @@ func _change(i: int, d: int) -> void:
 	counts[i] += real
 	Sfx.tap()
 	_refresh()
+
+
+## 카드 안 막대의 자리 (그리기와 누르기가 같이 쓴다)
+func _bar_rect(card_w: float) -> Rect2:
+	var R := Kit.R
+	return Rect2(R * 1.0, R * 4.9, card_w - R * 2.0, R * 0.9)
+
+
+## 막대를 누르거나 끌면 그 자리만큼 판 수를 정한다 (5판 단위)
+func _card_input(event: InputEvent, i: int) -> void:
+	var pos := Vector2.ZERO
+	var down := false
+	var moved := false
+	var up := false
+	var mb := event as InputEventMouseButton
+	var mm := event as InputEventMouseMotion
+	var st := event as InputEventScreenTouch
+	var sd := event as InputEventScreenDrag
+	if mb != null and mb.button_index == MOUSE_BUTTON_LEFT:
+		pos = mb.position
+		down = mb.pressed
+		up = not mb.pressed
+	elif mm != null:
+		pos = mm.position
+		moved = true
+	elif st != null:
+		pos = st.position
+		down = st.pressed
+		up = not st.pressed
+	elif sd != null:
+		pos = sd.position
+		moved = true
+	else:
+		return
+	var bar := _bar_rect(_cards[i].size.x)
+	if down:
+		# 막대 위아래로 넉넉히 받는다 (손가락으로 누르기 쉽게)
+		var hit := bar.grow_individual(Kit.R * 0.6, Kit.R * 0.8, Kit.R * 0.6, Kit.R * 0.8)
+		if not hit.has_point(pos):
+			return
+		_drag = i
+		_held = -1
+		_drag_to(i, pos.x, bar)
+		accept_event()
+	elif moved and _drag == i:
+		_drag_to(i, pos.x, bar)
+		accept_event()
+	elif up and _drag == i:
+		_drag = -1
+		_cards[i].queue_redraw()
+		accept_event()
+
+
+func _drag_to(i: int, x: float, bar: Rect2) -> void:
+	var step := SelfPlay.CONTEST_STEP
+	var frac := clampf((x - bar.position.x) / bar.size.x, 0.0, 1.0)
+	var want := roundi(frac * SelfPlay.CONTEST_GAMES / float(step)) * step
+	_change(i, want - counts[i])
 
 
 func _refresh() -> void:
@@ -189,8 +253,14 @@ func _paint_card(ci: Drawn, i: int) -> void:
 	var n: int = counts[i]
 	Kit.text(ci, Kit.F_BODY, minf(R * 0.95, r.size.x * 0.05), SelfPlay.FRIEND_TRAITS[kind], Rect2(R * 1.0, R * 2.4, r.size.x * 0.5, R * 2.2), Kit.INK_SOFT, HORIZONTAL_ALIGNMENT_LEFT)
 	Kit.text(ci, Kit.F_TITLE, R * 1.9, "%d판" % n, Rect2(r.size.x * 0.5, R * 2.3, r.size.x * 0.5 - R * 1.0, R * 2.4), Kit.INK, HORIZONTAL_ALIGNMENT_RIGHT)
-	# 막대: 연습 전체 가운데 이 친구 몫
-	var bar := Rect2(R * 1.0, R * 5.0, r.size.x - R * 2.0, R * 0.7)
-	Kit.rrect(ci, bar, Kit.TRAY, R * 0.35)
+	# 막대: 연습 전체 가운데 이 친구 몫. 손잡이를 끌어서 바꿀 수 있다
+	var bar := _bar_rect(r.size.x)
+	Kit.rrect(ci, bar, Kit.TRAY, bar.size.y / 2)
+	var fill := bar.size.x * n / SelfPlay.CONTEST_GAMES
 	if n > 0:
-		Kit.rrect(ci, Rect2(bar.position, Vector2(maxf(bar.size.y, bar.size.x * n / SelfPlay.CONTEST_GAMES), bar.size.y)), col, R * 0.35)
+		Kit.rrect(ci, Rect2(bar.position, Vector2(maxf(bar.size.y, fill), bar.size.y)), col, bar.size.y / 2)
+	var knob := Vector2(bar.position.x + clampf(fill, bar.size.y / 2, bar.size.x - bar.size.y / 2), bar.get_center().y)
+	var kr := R * (0.95 if _drag == i else 0.8)
+	ci.draw_circle(knob + Vector2(0, R * 0.12), kr, Color(Kit.INK, 0.18), true, -1.0, true)
+	ci.draw_circle(knob, kr, Kit.CREAM, true, -1.0, true)
+	ci.draw_circle(knob, kr, col, false, R * 0.22, true)
